@@ -1,0 +1,60 @@
+{
+  "entities": {
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "Authenticated diner's dietary preferences, allergens, delivery city, and default budget.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in profile."
+        },
+        "city": {
+          "type": "string",
+          "enum": ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"],
+          "description": "Selected delivery city."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240,
+          "description": "Default delivery street address."
+        },
+        "diet": {
+          "type": "string",
+          "enum": ["veg", "jain", "eggetarian", "nonveg"],
+          "description": "Strict dietary preference."
+        },
+        "allergens": {
+          "type": "array",
+          "description": "Normalized allergen exclusions (max 12 items)."
+        },
+        "defaultBudget": {
+          "type": "integer",
+          "description": "Default meal budget in INR (50..25000)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": ["userId", "displayName", "city", "address", "diet", "allergens", "defaultBudget", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Private per-user culinary profile and delivery address isolated strictly to the owning Firebase user."
+    }
+  }
+}

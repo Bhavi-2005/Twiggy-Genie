@@ -212,6 +212,9 @@ export default function App() {
     setAuthBusy(true);
     setAuthError(null);
     try {
+      if (!auth) {
+        throw new Error('Firebase is not configured. Set VITE_FIREBASE_* env vars to enable Google sign-in.');
+      }
       const cred = await signInWithPopup(auth, googleProvider);
       const cloudPrefs = await loadCloudPreferences().catch(() => null);
       if (!token) {
@@ -255,7 +258,7 @@ export default function App() {
     if (!token) return;
     const res = await api.updateProfile(token, patch);
     setUser(res.user);
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void saveCloudPreferences({
         userId: auth.currentUser.uid,
         displayName: res.user.name,

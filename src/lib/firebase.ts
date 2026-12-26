@@ -8,13 +8,38 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import type { Auth } from 'firebase/auth';
+import type { Firestore } from 'firebase/firestore';
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || undefined,
+};
 
-// Pass firestoreDatabaseId explicitly for AI Studio Enterprise Firestore instances
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '';
+
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+);
+
+const app = isFirebaseConfigured
+  ? getApps().length > 0
+    ? getApps()[0]
+    : initializeApp(firebaseConfig)
+  : null;
+
+// Pass firestoreDatabaseId explicitly when configured for Enterprise Firestore instances
+export const db: Firestore | null = app
+  ? firestoreDatabaseId
+    ? getFirestore(app, firestoreDatabaseId)
+    : getFirestore(app)
+  : null;
+export const auth: Auth | null = app ? getAuth(app) : null;
 export const googleProvider = new GoogleAuthProvider();
 
 export enum OperationType {
@@ -51,13 +76,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -70,6 +95,7 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (!db) return false;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -102,6 +128,7 @@ const VALID_ALLERGENS = new Set([
 ]);
 
 export async function saveCloudPreferences(prefs: CloudUserPreferences): Promise<void> {
+  if (!db || !auth) return;
   const uid = auth.currentUser?.uid;
   if (!uid || uid !== prefs.userId) return;
   const path = `users/${uid}/private/preferences`;
@@ -122,6 +149,7 @@ export async function saveCloudPreferences(prefs: CloudUserPreferences): Promise
 }
 
 export async function loadCloudPreferences(): Promise<CloudUserPreferences | null> {
+  if (!db || !auth) return null;
   const uid = auth.currentUser?.uid;
   if (!uid) return null;
   const path = `users/${uid}/private/preferences`;

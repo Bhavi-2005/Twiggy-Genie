@@ -238,63 +238,85 @@ export const api = {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let finished = false;
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() ?? '';
-
-      for (const chunk of chunks) {
-        if (!chunk.trim()) continue;
-        let eventName = 'message';
-        let dataLine = '';
-        for (const line of chunk.split('\n')) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            dataLine += line.slice(5).trim();
-          }
+    const processChunk = (chunk: string) => {
+      const normalized = chunk.trim();
+      if (!normalized || normalized.startsWith(':')) return;
+      let eventName = 'message';
+      let dataLine = '';
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLine += line.slice(5).trim();
         }
-        if (!dataLine) continue;
-        try {
-          const parsed = JSON.parse(dataLine) as Record<string, unknown>;
-          if (eventName === 'text_delta' && typeof parsed.delta === 'string') {
-            params.onDelta(parsed.delta);
-          } else if (eventName === 'tool_start') {
-            params.onToolEvent({
-              phase: 'start',
-              id: String(parsed.id ?? ''),
-              name: String(parsed.name ?? ''),
-              args: (parsed.args as Record<string, unknown>) ?? {},
-              status: 'running',
-            });
-          } else if (eventName === 'tool_end') {
-            params.onToolEvent({
-              phase: 'end',
-              id: String(parsed.id ?? ''),
-              name: String(parsed.name ?? ''),
-              args: (parsed.args as Record<string, unknown>) ?? {},
-              status: parsed.blocked ? 'blocked' : parsed.ok ? 'ok' : 'error',
-              duration_ms: typeof parsed.duration_ms === 'number' ? parsed.duration_ms : undefined,
-              summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
-            });
-          } else if (eventName === 'preview' && parsed.preview) {
-            params.onPreview(parsed.preview as OrderPreviewView);
-          } else if (eventName === 'cart_updated' && parsed.cart) {
-            params.onCartUpdated(parsed.cart as HydratedCart);
-          } else if (eventName === 'order_placed' && parsed.order) {
-            params.onOrderPlaced(parsed.order as OrderView);
-          } else if (eventName === 'done') {
-            params.onDone(typeof parsed.reply === 'string' ? parsed.reply : '');
-          } else if (eventName === 'error') {
-            params.onError(typeof parsed.error === 'string' ? parsed.error : 'Agent error');
-          }
-        } catch {
-          // Ignore malformed chunk
+      }
+      if (!dataLine) return;
+      try {
+        const parsed = JSON.parse(dataLine) as Record<string, unknown>;
+        if (eventName === 'text_delta' && typeof parsed.delta === 'string') {
+          params.onDelta(parsed.delta);
+        } else if (eventName === 'tool_start') {
+          params.onToolEvent({
+            phase: 'start',
+            id: String(parsed.id ?? ''),
+            name: String(parsed.name ?? ''),
+            args: (parsed.args as Record<string, unknown>) ?? {},
+            status: 'running',
+          });
+        } else if (eventName === 'tool_end') {
+          params.onToolEvent({
+            phase: 'end',
+            id: String(parsed.id ?? ''),
+            name: String(parsed.name ?? ''),
+            args: (parsed.args as Record<string, unknown>) ?? {},
+            status: parsed.blocked ? 'blocked' : parsed.ok ? 'ok' : 'error',
+            duration_ms: typeof parsed.duration_ms === 'number' ? parsed.duration_ms : undefined,
+            summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
+          });
+        } else if (eventName === 'preview' && parsed.preview) {
+          params.onPreview(parsed.preview as OrderPreviewView);
+        } else if (eventName === 'cart_updated' && parsed.cart) {
+          params.onCartUpdated(parsed.cart as HydratedCart);
+        } else if (eventName === 'order_placed' && parsed.order) {
+          params.onOrderPlaced(parsed.order as OrderView);
+        } else if (eventName === 'done') {
+          finished = true;
+          params.onDone(typeof parsed.reply === 'string' ? parsed.reply : '');
+        } else if (eventName === 'error') {
+          finished = true;
+          params.onError(typeof parsed.error === 'string' ? parsed.error : 'Agent error');
         }
+      } catch {
+        // Ignore malformed chunk
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() ?? '';
+        for (const chunk of chunks) {
+          processChunk(chunk);
+        }
+      }
+      if (buffer.trim()) {
+        processChunk(buffer);
+      }
+      if (!finished) {
+        params.onError('Connection closed before Genie finished replying. Please try again.');
+      }
+    } catch (err) {
+      if (!finished) {
+        params.onError(
+          err instanceof Error ? err.message : 'Network error while streaming Genie reply.',
+        );
       }
     }
   },

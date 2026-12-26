@@ -54,6 +54,13 @@ export default function App() {
 
   const [toast, setToast] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const sseAbortRef = useRef<AbortController | null>(null);
+  const sessionRef = useRef<{ token: string; user: PublicUser } | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const chatBusyRef = useRef(false);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const showToast = useCallback((type: 'ok' | 'error', text: string) => {
     setToast({ type, text });
@@ -161,21 +168,24 @@ export default function App() {
   }, [token, activeStreamOrderId]);
 
   const establishSession = async (nextToken: string, nextUser: PublicUser) => {
+    sessionRef.current = { token: nextToken, user: nextUser };
     setToken(nextToken);
     setUser(nextUser);
     setAuthError(null);
     await refreshCommerce(nextToken);
   };
 
-  const handleLogin = async (email: string, password: string) => {
+  const handleLogin = async (email: string, password: string): Promise<boolean> => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       const res = await api.login(email, password);
       await establishSession(res.token, res.user);
       showToast('ok', `Signed in as ${res.user.name}.`);
+      return true;
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Login failed.');
+      return false;
     } finally {
       setAuthBusy(false);
     }
@@ -204,8 +214,8 @@ export default function App() {
     }
   };
 
-  const handleDemoLogin = async () => {
-    await handleLogin(DEMO_EMAIL, DEMO_PW);
+  const handleDemoLogin = async (): Promise<boolean> => {
+    return handleLogin(DEMO_EMAIL, DEMO_PW);
   };
 
   const handleGoogleLogin = async () => {
@@ -243,6 +253,8 @@ export default function App() {
 
   const handleLogout = () => {
     sseAbortRef.current?.abort();
+    sessionRef.current = null;
+    messagesRef.current = [];
     setToken(null);
     setUser(null);
     setCart(null);
@@ -257,6 +269,9 @@ export default function App() {
   ) => {
     if (!token) return;
     const res = await api.updateProfile(token, patch);
+    if (sessionRef.current) {
+      sessionRef.current = { token: sessionRef.current.token, user: res.user };
+    }
     setUser(res.user);
     if (auth?.currentUser) {
       void saveCloudPreferences({
@@ -273,7 +288,9 @@ export default function App() {
   };
 
   const handleSendMessage = async (text: string) => {
-    if (!token || !user || chatBusy) return;
+    const active = sessionRef.current ?? (token && user ? { token, user } : null);
+    if (!active || chatBusyRef.current) return;
+    const activeToken = active.token;
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -290,17 +307,19 @@ export default function App() {
       isStreaming: true,
     };
 
-    const history = messages
+    const history = messagesRef.current
       .filter((m) => !m.error && m.content.trim().length > 0)
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.content }));
 
-    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    messagesRef.current = [...messagesRef.current, userMsg, assistantMsg];
+    setMessages(messagesRef.current);
+    chatBusyRef.current = true;
     setChatBusy(true);
 
     try {
       await api.streamAgentChat({
-        token,
+        token: activeToken,
         message: text,
         history,
         onDelta: (delta) => {
@@ -350,7 +369,7 @@ export default function App() {
           setActivePreview(null);
           setSelectedOrderId(order.id);
           setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
-          void refreshCommerce(token);
+          void refreshCommerce(activeToken);
           showToast('ok', `Order placed at ${order.restaurant_name} (₹${order.total_amount}).`);
         },
         onDone: (finalReply) => {
@@ -375,6 +394,7 @@ export default function App() {
         },
       });
     } finally {
+      chatBusyRef.current = false;
       setChatBusy(false);
     }
   };
@@ -623,9 +643,13 @@ export default function App() {
                 authBusy={authBusy}
                 authError={authError}
                 onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-                onLogin={handleLogin}
+                onLogin={async (email, password) => {
+                  await handleLogin(email, password);
+                }}
                 onSignup={handleSignup}
-                onDemoLogin={handleDemoLogin}
+                onDemoLogin={async () => {
+                  await handleDemoLogin();
+                }}
                 onGoogleLogin={handleGoogleLogin}
                 onLogout={handleLogout}
                 onSaveProfile={handleSaveProfile}
@@ -637,11 +661,13 @@ export default function App() {
                 user={user}
                 messages={messages}
                 busy={chatBusy}
+                authBusy={authBusy}
                 timeOfDay={meta?.time_of_day ?? null}
                 activePreview={activePreview}
                 previewBusy={previewBusy}
                 onSendMessage={handleSendMessage}
                 onResetChat={() => {
+                  messagesRef.current = [];
                   setMessages([]);
                   setActivePreview(null);
                 }}

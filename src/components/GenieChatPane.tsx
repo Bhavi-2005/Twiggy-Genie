@@ -17,14 +17,28 @@ import type { ChatMessage, OrderPreviewView, PublicUser, ToolTraceItem } from '.
 
 const HERO_IMG = '/src/assets/images/genie_hero_spread_1798276882031.jpg';
 
+interface SpeechRecognitionResultEvent {
+  resultIndex?: number;
+  results: ArrayLike<{
+    isFinal?: boolean;
+    [index: number]: { transcript: string };
+  }>;
+}
+
+interface SpeechRecognitionErrorEvent {
+  error?: string;
+}
+
 interface SpeechRecognitionInstance {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   start: () => void;
   stop: () => void;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  abort: () => void;
+  onresult: ((e: SpeechRecognitionResultEvent) => void) | null;
+  onerror: ((e: SpeechRecognitionErrorEvent) => void) | null;
   onend: (() => void) | null;
 }
 
@@ -39,33 +53,36 @@ function getSpeechRecognition(): SpeechRecognitionInstance | null {
   return new Ctor();
 }
 
+function renderBoldSegments(text: string): React.ReactNode {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((seg, j) => {
+    if (seg.startsWith('**') && seg.endsWith('**') && seg.length > 4) {
+      return (
+        <strong key={j} className="font-semibold text-stone-900 dark:text-slate-100">
+          {seg.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={j}>{seg}</React.Fragment>;
+  });
+}
+
 function formatSimpleLines(text: string): React.ReactNode {
   const lines = text.split('\n');
   return lines.map((line, i) => {
     const trimmed = line.trim();
     if (!trimmed) return <div key={i} className="h-2" />;
-    // Parse simple **bold** safely without dangerouslySetInnerHTML
-    const parts = line.split(/(\*\*[^*]+\*\*)/g).map((seg, j) => {
-      if (seg.startsWith('**') && seg.endsWith('**') && seg.length > 4) {
-        return (
-          <strong key={j} className="font-semibold text-stone-900 dark:text-slate-100">
-            {seg.slice(2, -2)}
-          </strong>
-        );
-      }
-      return <React.Fragment key={j}>{seg}</React.Fragment>;
-    });
     if (/^[-*]\s+/.test(trimmed)) {
+      const content = trimmed.replace(/^[-*]\s+/, '');
       return (
         <div key={i} className="flex items-start gap-2 pl-1 leading-relaxed">
           <span className="text-stone-400 select-none">•</span>
-          <span>{parts.slice(0)}</span>
+          <span>{renderBoldSegments(content)}</span>
         </div>
       );
     }
     return (
       <p key={i} className="leading-relaxed">
-        {parts}
+        {renderBoldSegments(line)}
       </p>
     );
   });
@@ -274,6 +291,7 @@ interface Props {
   user: PublicUser | null;
   messages: ChatMessage[];
   busy: boolean;
+  authBusy?: boolean;
   timeOfDay: { slot: string; suggestion: string } | null;
   activePreview: OrderPreviewView | null;
   previewBusy: boolean;
@@ -281,13 +299,14 @@ interface Props {
   onResetChat: () => void;
   onConfirmPreview: (preview: OrderPreviewView, confirmHighValue: boolean) => Promise<void>;
   onDismissPreview: () => void;
-  onRequestDemoSignIn: () => Promise<void>;
+  onRequestDemoSignIn: () => Promise<boolean>;
 }
 
 export function GenieChatPane({
   user,
   messages,
   busy,
+  authBusy = false,
   timeOfDay,
   activePreview,
   previewBusy,
@@ -299,14 +318,33 @@ export function GenieChatPane({
 }: Props) {
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [heroError, setHeroError] = useState(false);
+  const [startingPrompt, setStartingPrompt] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const voiceBaseRef = useRef('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, messages[messages.length - 1]?.content, activePreview?.confirmation_id]);
+
+  // Clean up speech recognition and TTS on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        // ignore abort errors during unmount
+      }
+      recognitionRef.current = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Speak completed assistant reply if Read Aloud is enabled
   const lastSpokenIdRef = useRef<string | null>(null);
@@ -317,48 +355,145 @@ export function GenieChatPane({
       last &&
       last.role === 'assistant' &&
       !last.isStreaming &&
+      !last.error &&
       last.content &&
       lastSpokenIdRef.current !== last.id
     ) {
       lastSpokenIdRef.current = last.id;
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(last.content.replace(/\*\*/g, ''));
-      utter.rate = 1.02;
-      window.speechSynthesis.speak(utter);
+      try {
+        window.speechSynthesis.cancel();
+        const spokenText = last.content
+          .replace(/\*\*/g, '')
+          .replace(/^[-*]\s+/gm, '')
+          .replace(/₹\s*/g, 'rupees ')
+          .trim();
+        const utter = new SpeechSynthesisUtterance(spokenText);
+        utter.lang = voiceLang;
+        utter.rate = 1.02;
+        utter.onerror = () => {
+          setVoiceNotice('Voice playback could not start in this browser.');
+        };
+        window.speechSynthesis.speak(utter);
+      } catch {
+        setVoiceNotice('Voice playback is unavailable in this browser.');
+      }
     }
-  }, [messages, ttsEnabled]);
+  }, [messages, ttsEnabled, voiceLang]);
+
+  const stopVoice = () => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore stop errors
+    }
+    setListening(false);
+  };
 
   const toggleVoice = () => {
+    setVoiceNotice(null);
+    if (!user) {
+      setVoiceNotice('Sign in first (or click Try demo) to use voice input.');
+      return;
+    }
     if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
+      stopVoice();
       return;
     }
     const rec = getSpeechRecognition();
     if (!rec) {
-      setInput((prev) => prev || 'Spicy veg meal under 350 arriving in 30 mins');
+      setVoiceNotice(
+        'Voice dictation is not supported in this browser. Try Chrome/Edge or type your message.',
+      );
       return;
     }
-    rec.lang = 'en-IN';
-    rec.interimResults = false;
+
+    voiceBaseRef.current = input.trim();
+    rec.lang = voiceLang;
+    rec.continuous = false;
+    rec.interimResults = true;
     rec.maxAlternatives = 1;
+
     rec.onresult = (e) => {
-      const transcript = e.results?.[0]?.[0]?.transcript ?? '';
-      if (transcript) {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      let finalText = '';
+      let interimText = '';
+      for (let i = 0; i < e.results.length; i++) {
+        const res = e.results[i];
+        const seg = res?.[0]?.transcript ?? '';
+        if (res?.isFinal) {
+          finalText += seg;
+        } else {
+          interimText += seg;
+        }
       }
+      const spoken = `${finalText}${interimText}`.trim();
+      const base = voiceBaseRef.current;
+      setInput(base && spoken ? `${base} ${spoken}` : spoken || base);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+
+    rec.onerror = (e) => {
+      const code = e?.error ?? '';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setVoiceNotice('Microphone access was blocked. Allow microphone permission and try again.');
+      } else if (code === 'no-speech') {
+        setVoiceNotice('No speech detected. Click the mic and speak clearly.');
+      } else if (code === 'audio-capture') {
+        setVoiceNotice('No microphone was found on this device.');
+      } else if (code === 'network') {
+        setVoiceNotice('Voice recognition hit a network error. Please try again or type.');
+      } else if (code && code !== 'aborted') {
+        setVoiceNotice(`Voice input stopped (${code}).`);
+      }
+      setListening(false);
+    };
+
+    rec.onend = () => {
+      setListening(false);
+      recognitionRef.current = null;
+    };
+
     recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
+    try {
+      setListening(true);
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setListening(false);
+      setVoiceNotice('Could not start microphone listening in this browser context.');
+    }
+  };
+
+  const handleQuickPrompt = async (prompt: string) => {
+    if (busy || authBusy || startingPrompt) return;
+    setVoiceNotice(null);
+    if (!user) {
+      setStartingPrompt(prompt);
+      try {
+        const ok = await onRequestDemoSignIn();
+        if (!ok) {
+          setVoiceNotice('Could not sign in to the demo account. Please try again.');
+          return;
+        }
+        await onSendMessage(prompt);
+      } finally {
+        setStartingPrompt(null);
+      }
+      return;
+    }
+    await onSendMessage(prompt);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = input.trim();
     if (!text || busy) return;
+    if (!user) {
+      setVoiceNotice('Sign in first (or click Try demo) to chat with Genie.');
+      return;
+    }
+    if (listening) {
+      stopVoice();
+    }
+    setVoiceNotice(null);
     setInput('');
     await onSendMessage(text);
   };
@@ -387,12 +522,18 @@ export function GenieChatPane({
           <button
             type="button"
             onClick={() => {
-              setTtsEnabled((v) => !v);
-              if (ttsEnabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+                setVoiceNotice('Read aloud is not supported in this browser.');
+                return;
+              }
+              setVoiceNotice(null);
+              if (ttsEnabled) {
                 window.speechSynthesis.cancel();
               }
+              setTtsEnabled((v) => !v);
             }}
             aria-label={ttsEnabled ? 'Mute voice replies' : 'Read replies aloud'}
+            title={ttsEnabled ? 'Mute voice replies' : 'Read replies aloud'}
             className={`p-2 rounded-lg border text-xs transition-colors ${
               ttsEnabled
                 ? 'border-[#D9480F] text-[#D9480F] dark:border-orange-500 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/30'
@@ -404,7 +545,13 @@ export function GenieChatPane({
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={onResetChat}
+              onClick={() => {
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                }
+                setVoiceNotice(null);
+                onResetChat();
+              }}
               aria-label="New conversation"
               className="p-2 rounded-lg border border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors"
             >
@@ -463,17 +610,11 @@ export function GenieChatPane({
                   <button
                     key={prompt}
                     type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      if (!user) {
-                        void onRequestDemoSignIn().then(() => onSendMessage(prompt));
-                      } else {
-                        void onSendMessage(prompt);
-                      }
-                    }}
-                    className="text-left p-3.5 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141922] hover:border-stone-400 dark:hover:border-slate-600 text-xs text-stone-800 dark:text-slate-200 transition-colors leading-relaxed"
+                    disabled={busy || authBusy || Boolean(startingPrompt)}
+                    onClick={() => void handleQuickPrompt(prompt)}
+                    className="text-left p-3.5 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141922] hover:border-stone-400 dark:hover:border-slate-600 text-xs text-stone-800 dark:text-slate-200 transition-colors leading-relaxed disabled:opacity-60 cursor-pointer disabled:cursor-wait"
                   >
-                    {prompt}
+                    {startingPrompt === prompt ? 'Signing in & sending...' : prompt}
                   </button>
                 ))}
               </div>
@@ -529,18 +670,52 @@ export function GenieChatPane({
         onSubmit={handleSubmit}
         className="px-5 py-3.5 border-t border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141922]"
       >
+        {(listening || voiceNotice) && (
+          <div className="max-w-2xl mx-auto mb-2 flex items-center justify-between gap-2 text-xs">
+            {listening ? (
+              <span className="text-red-600 dark:text-red-400 font-medium">
+                Listening ({voiceLang === 'hi-IN' ? 'Hindi / Hinglish' : 'English (India)'}) — speak now...
+              </span>
+            ) : (
+              <span role="status" className="text-amber-700 dark:text-amber-400">
+                {voiceNotice}
+              </span>
+            )}
+            {voiceNotice && !listening && (
+              <button
+                type="button"
+                onClick={() => setVoiceNotice(null)}
+                className="text-[11px] text-stone-500 dark:text-slate-400 hover:text-stone-800 dark:hover:text-slate-200 shrink-0"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
         <div className="max-w-2xl mx-auto flex items-end gap-2">
           <button
             type="button"
             onClick={toggleVoice}
+            disabled={busy}
             aria-label={listening ? 'Stop voice input' : 'Start voice input'}
-            className={`p-2.5 rounded-xl border transition-colors shrink-0 ${
+            title={listening ? 'Stop voice input' : `Dictate (${voiceLang})`}
+            className={`p-2.5 rounded-xl border transition-colors shrink-0 disabled:opacity-50 ${
               listening
                 ? 'border-red-500 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400'
                 : 'border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
             }`}
           >
             {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVoiceLang((prev) => (prev === 'en-IN' ? 'hi-IN' : 'en-IN'))}
+            aria-label={`Voice language: ${voiceLang === 'en-IN' ? 'English India' : 'Hindi India'}. Click to switch.`}
+            title="Switch voice recognition language (EN / HI)"
+            className="px-2 py-2.5 text-[11px] font-mono font-medium rounded-xl border border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+          >
+            {voiceLang === 'en-IN' ? 'EN' : 'HI'}
           </button>
 
           <label htmlFor="genie-input" className="sr-only">
@@ -553,7 +728,7 @@ export function GenieChatPane({
             disabled={!user || busy}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSubmit(e);
               }

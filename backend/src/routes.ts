@@ -327,19 +327,38 @@ apiRouter.post('/agent/chat', requireAuth, async (req: AuthenticatedRequest, res
   }
 
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
+  let closed = false;
+  const abortController = new AbortController();
   const emit = (event: string, data: unknown) => {
+    if (closed || res.writableEnded) return;
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
+  const heartbeat = setInterval(() => {
+    if (!closed && !res.writableEnded) {
+      res.write(': ping\n\n');
+    }
+  }, 8000);
+
+  res.on('close', () => {
+    closed = true;
+    clearInterval(heartbeat);
+    abortController.abort();
+  });
+
+  // Flush initial comment so streaming starts immediately through reverse proxies
+  res.write(': connected\n\n');
 
   try {
     const result = await runGenieAgent({
       user: req.user!,
       message: parsed.data.message,
       history: parsed.data.history as ChatTurn[],
+      signal: abortController.signal,
       callbacks: {
         onTextDelta: (delta) => emit('text_delta', { delta }),
         onToolEvent: (ev) => emit(ev.type, ev),
@@ -349,18 +368,25 @@ apiRouter.post('/agent/chat', requireAuth, async (req: AuthenticatedRequest, res
       },
     });
 
-    emit('done', {
-      reply: result.reply,
-      tool_call_count: result.tool_calls.length,
-      latency_ms: result.latency_ms,
-      estimated_input_tokens: result.estimated_input_tokens,
-      estimated_output_tokens: result.estimated_output_tokens,
-    });
+    if (!closed) {
+      emit('done', {
+        reply: result.reply,
+        tool_call_count: result.tool_calls.length,
+        latency_ms: result.latency_ms,
+        estimated_input_tokens: result.estimated_input_tokens,
+        estimated_output_tokens: result.estimated_output_tokens,
+      });
+    }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Genie encountered an error.';
-    emit('error', { error: msg });
+    if (!closed) {
+      const msg = err instanceof Error ? err.message : 'Genie encountered an error.';
+      emit('error', { error: msg });
+    }
   } finally {
-    res.end();
+    clearInterval(heartbeat);
+    if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 

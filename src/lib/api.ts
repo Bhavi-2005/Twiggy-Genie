@@ -207,6 +207,7 @@ export const api = {
     token: string;
     message: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    language?: 'en' | 'hinglish';
     onDelta: (delta: string) => void;
     onToolEvent: (event: ToolTraceItem & { phase: 'start' | 'end' }) => void;
     onPreview: (preview: OrderPreviewView) => void;
@@ -225,6 +226,7 @@ export const api = {
       body: JSON.stringify({
         message: params.message,
         history: params.history,
+        language: params.language ?? 'en',
       }),
       signal: params.signal,
     });

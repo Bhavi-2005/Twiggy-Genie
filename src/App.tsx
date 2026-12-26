@@ -49,6 +49,7 @@ export default function App() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatLanguage, setChatLanguage] = useState<'en' | 'hinglish'>('en');
   const [activePreview, setActivePreview] = useState<OrderPreviewView | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
 
@@ -57,6 +58,11 @@ export default function App() {
   const sessionRef = useRef<{ token: string; user: PublicUser } | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const chatBusyRef = useRef(false);
+  const chatLanguageRef = useRef<'en' | 'hinglish'>('en');
+
+  useEffect(() => {
+    chatLanguageRef.current = chatLanguage;
+  }, [chatLanguage]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -322,6 +328,7 @@ export default function App() {
         token: activeToken,
         message: text,
         history,
+        language: chatLanguageRef.current,
         onDelta: (delta) => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -662,6 +669,11 @@ export default function App() {
                 messages={messages}
                 busy={chatBusy}
                 authBusy={authBusy}
+                language={chatLanguage}
+                onChangeLanguage={(next) => {
+                  chatLanguageRef.current = next;
+                  setChatLanguage(next);
+                }}
                 timeOfDay={meta?.time_of_day ?? null}
                 activePreview={activePreview}
                 previewBusy={previewBusy}

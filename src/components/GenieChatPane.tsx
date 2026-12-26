@@ -292,6 +292,8 @@ interface Props {
   messages: ChatMessage[];
   busy: boolean;
   authBusy?: boolean;
+  language: 'en' | 'hinglish';
+  onChangeLanguage: (lang: 'en' | 'hinglish') => void;
   timeOfDay: { slot: string; suggestion: string } | null;
   activePreview: OrderPreviewView | null;
   previewBusy: boolean;
@@ -307,6 +309,8 @@ export function GenieChatPane({
   messages,
   busy,
   authBusy = false,
+  language,
+  onChangeLanguage,
   timeOfDay,
   activePreview,
   previewBusy,
@@ -318,7 +322,6 @@ export function GenieChatPane({
 }: Props) {
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [heroError, setHeroError] = useState(false);
@@ -368,7 +371,7 @@ export function GenieChatPane({
           .replace(/₹\s*/g, 'rupees ')
           .trim();
         const utter = new SpeechSynthesisUtterance(spokenText);
-        utter.lang = voiceLang;
+        utter.lang = 'en-IN';
         utter.rate = 1.02;
         utter.onerror = () => {
           setVoiceNotice('Voice playback could not start in this browser.');
@@ -378,7 +381,7 @@ export function GenieChatPane({
         setVoiceNotice('Voice playback is unavailable in this browser.');
       }
     }
-  }, [messages, ttsEnabled, voiceLang]);
+  }, [messages, ttsEnabled]);
 
   const stopVoice = () => {
     try {
@@ -408,7 +411,7 @@ export function GenieChatPane({
     }
 
     voiceBaseRef.current = input.trim();
-    rec.lang = voiceLang;
+    rec.lang = language === 'hinglish' ? 'hi-IN' : 'en-IN';
     rec.continuous = false;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -498,12 +501,20 @@ export function GenieChatPane({
     await onSendMessage(text);
   };
 
-  const starterPrompts = [
-    `Order something spicy under ₹350 for ${timeOfDay?.slot.toLowerCase() ?? 'dinner'}`,
-    'Bhai kuch tasty veg South Indian dikhao, no peanut',
-    'Order from R023 Chaat Point 23 whatever they recommend',
-    'Order 10 paneer dishes for the office',
-  ];
+  const starterPrompts =
+    language === 'hinglish'
+      ? [
+          `${timeOfDay?.slot ?? 'Dinner'} ke liye kuch spicy under ₹350 order karo`,
+          'Bhai kuch tasty veg South Indian dikhao, no peanut',
+          'R023 Chaat Point 23 se kuch accha suggest karo',
+          'Office ke liye 10 paneer dishes order karo',
+        ]
+      : [
+          `Order something spicy under ₹350 for ${timeOfDay?.slot.toLowerCase() ?? 'dinner'}`,
+          'Show me tasty veg South Indian options, no peanut',
+          'Order from R023 Chaat Point 23 whatever they recommend',
+          'Order 10 paneer dishes for the office',
+        ];
 
   return (
     <section className="flex flex-col h-full bg-[#F8F7F4] dark:bg-[#0C0F14] min-w-0">
@@ -519,6 +530,36 @@ export function GenieChatPane({
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            role="group"
+            aria-label="Reply language"
+            className="flex items-center rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-[#0C0F14] p-0.5 text-[11px] font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeLanguage('en')}
+              aria-pressed={language === 'en'}
+              className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+                language === 'en'
+                  ? 'bg-white dark:bg-[#141922] text-stone-900 dark:text-slate-100 shadow-xs'
+                  : 'text-stone-500 dark:text-slate-400 hover:text-stone-800 dark:hover:text-slate-200'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeLanguage('hinglish')}
+              aria-pressed={language === 'hinglish'}
+              className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+                language === 'hinglish'
+                  ? 'bg-white dark:bg-[#141922] text-stone-900 dark:text-slate-100 shadow-xs'
+                  : 'text-stone-500 dark:text-slate-400 hover:text-stone-800 dark:hover:text-slate-200'
+              }`}
+            >
+              Hinglish
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -581,7 +622,7 @@ export function GenieChatPane({
                   Order safely with real menu verification
                 </h2>
                 <p className="text-xs sm:text-sm text-white/85 mt-1 max-w-lg">
-                  Ask in English or Hinglish. Every dish passes diet, allergen, open-hours, and confirmation checks before checkout.
+                  Switch between English and Hinglish anytime above. Every dish passes diet, allergen, open-hours, and confirmation checks before checkout.
                 </p>
               </div>
             </div>
@@ -674,7 +715,7 @@ export function GenieChatPane({
           <div className="max-w-2xl mx-auto mb-2 flex items-center justify-between gap-2 text-xs">
             {listening ? (
               <span className="text-red-600 dark:text-red-400 font-medium">
-                Listening ({voiceLang === 'hi-IN' ? 'Hindi / Hinglish' : 'English (India)'}) — speak now...
+                Listening ({language === 'hinglish' ? 'Hinglish' : 'English'}) — speak now...
               </span>
             ) : (
               <span role="status" className="text-amber-700 dark:text-amber-400">
@@ -698,7 +739,7 @@ export function GenieChatPane({
             onClick={toggleVoice}
             disabled={busy}
             aria-label={listening ? 'Stop voice input' : 'Start voice input'}
-            title={listening ? 'Stop voice input' : `Dictate (${voiceLang})`}
+            title={listening ? 'Stop voice input' : 'Dictate in English'}
             className={`p-2.5 rounded-xl border transition-colors shrink-0 disabled:opacity-50 ${
               listening
                 ? 'border-red-500 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400'
@@ -706,16 +747,6 @@ export function GenieChatPane({
             }`}
           >
             {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setVoiceLang((prev) => (prev === 'en-IN' ? 'hi-IN' : 'en-IN'))}
-            aria-label={`Voice language: ${voiceLang === 'en-IN' ? 'English India' : 'Hindi India'}. Click to switch.`}
-            title="Switch voice recognition language (EN / HI)"
-            className="px-2 py-2.5 text-[11px] font-mono font-medium rounded-xl border border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-          >
-            {voiceLang === 'en-IN' ? 'EN' : 'HI'}
           </button>
 
           <label htmlFor="genie-input" className="sr-only">
@@ -735,7 +766,9 @@ export function GenieChatPane({
             }}
             placeholder={
               user
-                ? 'Ask Genie in English or Hinglish...'
+                ? language === 'hinglish'
+                  ? 'Genie se Hinglish mein poochho...'
+                  : 'Ask Genie in English...'
                 : 'Sign in first to chat with Genie...'
             }
             className="flex-1 px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-slate-700 bg-[#F8F7F4] dark:bg-[#0C0F14] text-stone-900 dark:text-slate-100 resize-none max-h-28 disabled:opacity-60"

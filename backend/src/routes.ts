@@ -319,6 +319,7 @@ apiRouter.post('/agent/chat', requireAuth, async (req: AuthenticatedRequest, res
       .max(20)
       .optional()
       .default([]),
+    language: z.enum(['en', 'hinglish']).optional().default('en'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -358,6 +359,7 @@ apiRouter.post('/agent/chat', requireAuth, async (req: AuthenticatedRequest, res
       user: req.user!,
       message: parsed.data.message,
       history: parsed.data.history as ChatTurn[],
+      language: parsed.data.language,
       signal: abortController.signal,
       callbacks: {
         onTextDelta: (delta) => emit('text_delta', { delta }),

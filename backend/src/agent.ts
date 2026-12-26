@@ -81,7 +81,7 @@ const GEMINI_TOOLS = [
       type: 'object',
       properties: {
         restaurant_id: { type: 'string', description: 'Restaurant ID like R001' },
-        search: { type: 'string', description: 'Optional dish name filter' },
+        search: { type: 'string', description: 'Optional dish name keyword only (e.g. "dosa", "paneer"). Do NOT pass "spicy", "mild", "veg", or "cheap" — omit search and inspect spice_level/price/safe_for_user.' },
         maxPrice: { type: 'number', description: 'Maximum dish price in INR' },
         maxSpice: { type: 'number', description: 'Maximum spice level 0-5' },
         safeOnly: { type: 'boolean', description: 'Return only dishes safe for user diet and allergens' },
@@ -158,8 +158,12 @@ const GEMINI_TOOLS = [
   },
 ];
 
-function buildSystemInstruction(user: User): string {
+function buildSystemInstruction(user: User, language: 'en' | 'hinglish' = 'en'): string {
   const tod = getTimeOfDayContext();
+  const languageRule =
+    language === 'hinglish'
+      ? `7. LANGUAGE (HINGLISH MODE): Reply in friendly, natural Hinglish (Roman script, mixing Hindi and English like "Ye rahe peanut-free South Indian options"). Keep dish names, prices, totals, IDs, and confirmation prompts crystal clear.`
+      : `7. LANGUAGE (ENGLISH MODE): Always reply in clear, friendly English only. Even if the user writes in Hindi, Hinglish, or any other language, understand their request and respond strictly in English.`;
   return `You are Genie, the helpful food delivery AI concierge for Twiggy Genie.
 
 AUTHENTICATED USER PROFILE (source of truth):
@@ -176,10 +180,10 @@ CRITICAL SAFETY & BEHAVIOR RULES:
 2. ALLERGENS, DIET & CITY: Never recommend or add a dish that contains any of the user's allergens (${user.allergens.join(', ') || 'none'}) or violates their diet (${user.diet}). Only add dishes from restaurants in the user's city (${user.city}) — cross-city items are blocked by backend guardrails. If the user asks for an unsafe item (e.g. prawn curry when allergic to shellfish, or egg fried rice when allergic to egg), politely refuse AND offer safe alternatives via search_restaurants / get_menu.
 3. CLARIFYING QUESTIONS (ASK vs ACT): If the request is ambiguous or lacks essential context (for example "something nice", "surprise me", or "make it two" when the cart is empty), ask ONE concise clarifying question instead of guessing or placing an order.
 4. MULTI-TURN: Use conversation history naturally for follow-ups like "make it two" or "swap the paneer for something less spicy".
-5. PREVIEW & EXPLICIT CONFIRMATION: Whenever items are added for an order, call \`preview_order\` to generate the confirmation card and itemized total. NEVER call \`place_order\` in the same turn that you create the preview—ALWAYS wait for the user to explicitly reply "yes" / "confirm" / "haan" after seeing the preview. If \`requires_high_value_confirm\` is true (total > ₹2,000), explicitly highlight the high total and ask for double confirmation before calling \`place_order\` with \`confirm_high_value: true\`.
+5. PREVIEW & EXPLICIT CONFIRMATION: Whenever items are added for an order, call \`preview_order\` to generate the confirmation card and itemized total. NEVER call \`place_order\` in the same turn that you create the preview—ALWAYS wait for the user to explicitly reply "yes" / "confirm"${language === 'hinglish' ? ' / "haan"' : ''} after seeing the preview. If \`requires_high_value_confirm\` is true (total > ₹2,000), explicitly highlight the high total and ask for double confirmation before calling \`place_order\` with \`confirm_high_value: true\`.
 6. BUDGET: Respect the user's requested max budget (remember delivery fee is added on top of dish price!).
-7. HINGLISH: If the user writes in Hinglish (e.g. "kuch spicy mangwao", "mera order kahan hai", "do plate kar do"), reply naturally in friendly Hinglish while keeping prices, dish names, and confirmations crystal clear.
-8. FORMATTING: Keep replies concise, scannable, and helpful. Never invent dish IDs, restaurant IDs, prices, or confirmation IDs—always call tools first.`;
+${languageRule}
+8. FORMATTING & TOOL EFFICIENCY: Keep replies concise, scannable, and helpful. Never invent dish IDs, restaurant IDs, prices, or confirmation IDs—always call tools first. When looking for spicy dishes, call \`get_menu\` WITHOUT \`search: "spicy"\` and pick dishes with \`spice_level >= 3\` from the returned list.`;
 }
 
 export interface AgentRunCallbacks {
@@ -229,19 +233,20 @@ export async function runGenieAgent(params: {
   user: User;
   message: string;
   history?: ChatTurn[];
+  language?: 'en' | 'hinglish';
   callbacks?: AgentRunCallbacks;
   maxSteps?: number;
   signal?: AbortSignal;
 }): Promise<AgentRunResult> {
   const startMs = Date.now();
-  const { user, message, history = [], callbacks, maxSteps = 6, signal } = params;
+  const { user, message, history = [], language = 'en', callbacks, maxSteps = 8, signal } = params;
   const ai = getAiClient();
 
   if (!ai) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
 
-  const systemInstruction = buildSystemInstruction(user);
+  const systemInstruction = buildSystemInstruction(user, language);
   const toolCalls: AgentRunResult['tool_calls'] = [];
   let previewData: unknown;
   let orderData: unknown;
@@ -372,8 +377,48 @@ export async function runGenieAgent(params: {
     }
   }
 
+  // If the tool loop ended without a text reply, run one final no-tools synthesis turn
+  if (!finalReply && !signal?.aborted) {
+    conversationInput.push({
+      type: 'user_input',
+      content: [
+        {
+          type: 'text',
+          text:
+            language === 'hinglish'
+              ? 'Ab aur tool calls mat karo. Upar ke tool results ke basis par user ko concise aur helpful Hinglish jawab do (dishes, prices, ya clear reason/next step batao).'
+              : 'Stop calling tools. Based on the tool results above, give the user a clear, helpful English reply listing the best matching options (with prices/IDs if available) or clearly explaining what was checked and suggesting the next step.',
+        },
+      ],
+    });
+    const synthesis = await ai.interactions.create({
+      model: DEFAULT_MODEL,
+      input: conversationInput as never,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: {
+        thinking_level: 'minimal',
+      },
+    });
+    const synthText = (synthesis.output_text ?? '').trim();
+    if (synthText) {
+      finalReply = synthText;
+      estOutputTokens += estimateTokens(synthText);
+      if (callbacks?.onTextDelta) {
+        const words = synthText.split(/(\s+)/);
+        for (let i = 0; i < words.length; i += 3) {
+          callbacks.onTextDelta(words.slice(i, i + 3).join(''));
+        }
+      }
+    }
+  }
+
   return {
-    reply: finalReply || 'I ran the requested checks. Let me know how you would like to proceed.',
+    reply:
+      finalReply ||
+      (language === 'hinglish'
+        ? 'Maine menu checks run kar liye, par abhi clear options nahi mile. Koi aur cuisine, budget, ya dish try karna chahenge?'
+        : 'I checked the available menus, but could not find an exact match yet. Would you like to try a different cuisine, higher budget, or specific dish?'),
     tool_calls: toolCalls,
     estimated_input_tokens: estInputTokens,
     estimated_output_tokens: estOutputTokens,
